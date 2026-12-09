@@ -1,0 +1,45 @@
+  GEN     obj/_ELFNAME_qemu.elf.o
+  CC      obj/test.c.o
+  CC      obj/fe25519.c.o
+  CC      obj/group.c.o
+  CC      obj/smult.c.o
+  AS      obj/fe25519.S.o
+  AS      obj/group.S.o
+  CC      obj/hal-mps2.c.o
+  CC      obj/randombytes.c.o
+  AS      obj/startup_MPS2.S.o
+  AR      obj/libpqm4hal.a
+  GENLNK  obj/ldscript.ld
+  LD      elf/qemu.elf
+  OBJCOPY bin/qemu.bin
+qemu-system-arm -M mps2-an386 -nographic -semihosting -kernel bin/qemu.bin
+
+=== Test 1: ECDH25519 Test Vector ===
+
+✓ ECDH25519 test vector PASSED
+
+
+=== Benchmarks ===
+
+cycles for crypto_scalarmult_base: 
+2331545
+
+cycles for crypto_scalarmult: 
+3972597
+
+Benchmarks completed!
+
+
+=== Stack Usage Measurements ===
+
+Measuring crypto_scalarmult_base stack usage...
+
+stack usage for crypto_scalarmult_base: 1676 bytes
+Measuring crypto_scalarmult stack usage...
+
+stack usage for crypto_scalarmult: 2172 bytes
+Stack measurements completed!
+
+
+*** ALL GOOD ***
+

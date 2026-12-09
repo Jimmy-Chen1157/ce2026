@@ -219,7 +219,7 @@ void group_ge_pack(unsigned char r[GROUP_GE_PACKEDBYTES], const group_ge *x)
        x,y = y*self.i,x*self.i
        den_inv = self.magic * i1 */
   fe25519_mul(&d, &zinv, &x->t);
-  b = !fe25519_isnegative(&d);
+  b = fe25519_isnegative(&d) ^ 1U;
 
   fe25519_mul(&nx, &x->y, &fe25519_sqrtm1);
   fe25519_mul(&ny, &x->x, &fe25519_sqrtm1);
@@ -254,6 +254,26 @@ void group_ge_add(group_ge *r, const group_ge *x, const group_ge *y)
   ge25519_p1p1 t;
   add_p1p1(&t, x, y);
   p1p1_to_p3(r,&t);
+}
+
+/* Addition when the second point is affine and has cached y+x, y-x, 2*d*T. */
+void group_ge_add_cached(group_ge *r, const group_ge *x, const group_ge_cached *y)
+{
+  ge25519_p1p1 t;
+  fe25519 a, b, c, d, tmp;
+
+  fe25519_sub(&tmp, &x->y, &x->x);
+  fe25519_mul(&a, &tmp, &y->y_minus_x);
+  fe25519_add(&tmp, &x->x, &x->y);
+  fe25519_mul(&b, &tmp, &y->y_plus_x);
+  fe25519_mul(&c, &x->t, &y->t2d);
+  fe25519_double(&d, &x->z); /* Cached point has Z=1. */
+
+  fe25519_sub(&t.x, &b, &a);
+  fe25519_sub(&t.t, &d, &c);
+  fe25519_add(&t.z, &d, &c);
+  fe25519_add(&t.y, &b, &a);
+  p1p1_to_p3(r, &t);
 }
 
 void group_ge_double(group_ge *r, const group_ge *x)
