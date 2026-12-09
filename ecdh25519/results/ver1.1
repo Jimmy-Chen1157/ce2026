@@ -1,0 +1,31 @@
+qemu-system-arm -M mps2-an386 -nographic -semihosting -kernel bin/qemu.bin
+
+=== Test 1: ECDH25519 Test Vector ===
+
+✓ ECDH25519 test vector PASSED
+
+
+=== Benchmarks ===
+
+cycles for crypto_scalarmult_base: 
+8473825
+
+cycles for crypto_scalarmult: 
+14186594
+
+Benchmarks completed!
+
+
+=== Stack Usage Measurements ===
+
+Measuring crypto_scalarmult_base stack usage...
+
+stack usage for crypto_scalarmult_base: 1924 bytes
+Measuring crypto_scalarmult stack usage...
+
+stack usage for crypto_scalarmult: 2388 bytes
+Stack measurements completed!
+
+
+*** ALL GOOD ***
+

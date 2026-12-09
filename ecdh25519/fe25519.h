@@ -3,9 +3,10 @@
 
 #include <stdint.h>
 
-typedef struct 
+/* Five radix-2^51 limbs cover the 255-bit field. */
+typedef struct
 {
-  uint32_t v[32]; 
+  uint64_t v[5];
 }
 fe25519;
 
@@ -16,6 +17,8 @@ extern const fe25519 fe25519_two;
 extern const fe25519 fe25519_sqrtm1;
 extern const fe25519 fe25519_msqrtm1;
 extern const fe25519 fe25519_m1;
+
+extern void fe25519_carry(fe25519 *r);
 
 void fe25519_freeze(fe25519 *r);
 
