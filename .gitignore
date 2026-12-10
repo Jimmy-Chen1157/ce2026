@@ -2,6 +2,9 @@
 obj/
 bin/
 elf/
+dump/
+results/
+*.dump
 *.o
 *.d
 *.a
