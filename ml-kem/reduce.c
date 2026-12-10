@@ -2,6 +2,10 @@
 #include "params.h"
 #include "reduce.h"
 
+#if defined(__ARM_ARCH_7EM__)
+#define CORTEXM4
+#endif
+
 /*************************************************
 * Name:        montgomery_reduce
 *
@@ -17,8 +21,20 @@ int16_t montgomery_reduce(int32_t a)
 {
   int16_t t;
 
+#ifdef CORTEXM4
+  __asm__ (
+    "smulbb %[t], %[a], %[qinv]\n\t"          /* t = (int16)a * QINV        */
+    "smlabb %[t], %[t], %[nq],  %[a]\n\t"     /* t = (int16)t * (-q) + a    */
+    "asr    %[t], %[t], #16"                  /* t >>= 16                   */
+    : [t]    "=&r" (t)
+    : [a]    "r"   (a),
+      [qinv] "r"   (QINV),
+      [nq]   "r"   (-KYBER_Q)
+  );
+#else
   t = (int16_t)a*QINV;
   t = (a - (int32_t)t*KYBER_Q) >> 16;
+#endif
   return t;
 }
 

@@ -291,8 +291,8 @@ void poly_basemul_montgomery(poly *r, const poly *a, const poly *b)
 {
   unsigned int i;
   for(i=0;i<KYBER_N/4;i++) {
-    basemul(&r->coeffs[4*i], &a->coeffs[4*i], &b->coeffs[4*i], zetas[64+i]);
-    basemul(&r->coeffs[4*i+2], &a->coeffs[4*i+2], &b->coeffs[4*i+2], -zetas[64+i]);
+    basemul_inline(&r->coeffs[4*i], &a->coeffs[4*i], &b->coeffs[4*i], zetas[64+i]);
+    basemul_inline(&r->coeffs[4*i+2], &a->coeffs[4*i+2], &b->coeffs[4*i+2], -zetas[64+i]);
   }
 }
 
@@ -309,7 +309,7 @@ void poly_tomont(poly *r)
   unsigned int i;
   const int16_t f = (1ULL << 32) % KYBER_Q;
   for(i=0;i<KYBER_N;i++)
-    r->coeffs[i] = montgomery_reduce((int32_t)r->coeffs[i]*f);
+    r->coeffs[i] = montgomery_reduce_inline((int32_t)r->coeffs[i]*f);
 }
 
 /*************************************************
@@ -324,7 +324,7 @@ void poly_reduce(poly *r)
 {
   unsigned int i;
   for(i=0;i<KYBER_N;i++)
-    r->coeffs[i] = barrett_reduce(r->coeffs[i]);
+    r->coeffs[i] = barrett_reduce_inline(r->coeffs[i]);
 }
 
 /*************************************************

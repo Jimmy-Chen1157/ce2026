@@ -66,7 +66,7 @@ const int16_t zetas[128] = {
 * Returns 16-bit integer congruent to a*b*R^{-1} mod q
 **************************************************/
 static int16_t fqmul(int16_t a, int16_t b) {
-  return montgomery_reduce((int32_t)a*b);
+  return montgomery_reduce_inline((int32_t)a*b);
 }
 
 /*************************************************
@@ -79,16 +79,19 @@ static int16_t fqmul(int16_t a, int16_t b) {
 **************************************************/
 void ntt(int16_t r[256]) {
   unsigned int len, start, j, k;
-  int16_t t, zeta;
+  int16_t t0, t1, zeta;
 
   k = 1;
   for(len = 128; len >= 2; len >>= 1) {
     for(start = 0; start < 256; start = j + len) {
       zeta = zetas[k++];
-      for(j = start; j < start + len; j++) {
-        t = fqmul(zeta, r[j + len]);
-        r[j + len] = r[j] - t;
-        r[j] = r[j] + t;
+      for(j = start; j < start + len; j += 2) {
+        t0 = fqmul(zeta, r[j + len]);
+        t1 = fqmul(zeta, r[j + len + 1]);
+        r[j + len] = r[j] - t0;
+        r[j] = r[j] + t0;
+        r[j + len + 1] = r[j + 1] - t1;
+        r[j + 1] = r[j + 1] + t1;
       }
     }
   }
@@ -105,18 +108,22 @@ void ntt(int16_t r[256]) {
 **************************************************/
 void invntt(int16_t r[256]) {
   unsigned int start, len, j, k;
-  int16_t t, zeta;
+  int16_t t0, t1, u0, u1, zeta;
   const int16_t f = 1441; // mont^2/128
 
   k = 127;
   for(len = 2; len <= 128; len <<= 1) {
     for(start = 0; start < 256; start = j + len) {
       zeta = zetas[k--];
-      for(j = start; j < start + len; j++) {
-        t = r[j];
-        r[j] = barrett_reduce(t + r[j + len]);
-        r[j + len] = r[j + len] - t;
-        r[j + len] = fqmul(zeta, r[j + len]);
+      for(j = start; j < start + len; j += 2) {
+        t0 = r[j];
+        t1 = r[j + 1];
+        u0 = r[j + len];
+        u1 = r[j + len + 1];
+        r[j] = barrett_reduce_inline(t0 + u0);
+        r[j + 1] = barrett_reduce_inline(t1 + u1);
+        r[j + len] = fqmul(zeta, u0 - t0);
+        r[j + len + 1] = fqmul(zeta, u1 - t1);
       }
     }
   }
@@ -138,9 +145,5 @@ void invntt(int16_t r[256]) {
 **************************************************/
 void basemul(int16_t r[2], const int16_t a[2], const int16_t b[2], int16_t zeta)
 {
-  r[0]  = fqmul(a[1], b[1]);
-  r[0]  = fqmul(r[0], zeta);
-  r[0] += fqmul(a[0], b[0]);
-  r[1]  = fqmul(a[0], b[1]);
-  r[1] += fqmul(a[1], b[0]);
+  basemul_inline(r, a, b, zeta);
 }

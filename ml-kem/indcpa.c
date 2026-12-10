@@ -144,6 +144,11 @@ static unsigned int rej_uniform(int16_t *r,
 #define gen_a(A,B)  gen_matrix(A,B,0)
 #define gen_at(A,B) gen_matrix(A,B,1)
 
+static void gen_matrix_row(polyvec *row,
+                           const uint8_t seed[KYBER_SYMBYTES],
+                           unsigned int i,
+                           int transposed);
+
 /*************************************************
 * Name:        gen_matrix
 *
@@ -164,27 +169,37 @@ static unsigned int rej_uniform(int16_t *r,
 // Not static for benchmarking
 void gen_matrix(polyvec *a, const uint8_t seed[KYBER_SYMBYTES], int transposed)
 {
-  unsigned int ctr, i, j;
+  unsigned int i;
+
+  for(i=0;i<KYBER_K;i++)
+    gen_matrix_row(&a[i], seed, i, transposed);
+}
+
+/* Generate one matrix row so callers can consume it without storing A. */
+static void gen_matrix_row(polyvec *row,
+                           const uint8_t seed[KYBER_SYMBYTES],
+                           unsigned int i,
+                           int transposed)
+{
+  unsigned int ctr, j;
   unsigned int buflen;
   uint8_t buf[GEN_MATRIX_NBLOCKS*XOF_BLOCKBYTES];
   xof_state state;
 
-  for(i=0;i<KYBER_K;i++) {
-    for(j=0;j<KYBER_K;j++) {
-      if(transposed)
-        xof_absorb(&state, seed, i, j);
-      else
-        xof_absorb(&state, seed, j, i);
+  for(j=0;j<KYBER_K;j++) {
+    if(transposed)
+      xof_absorb(&state, seed, i, j);
+    else
+      xof_absorb(&state, seed, j, i);
 
-      xof_squeezeblocks(buf, GEN_MATRIX_NBLOCKS, &state);
-      buflen = GEN_MATRIX_NBLOCKS*XOF_BLOCKBYTES;
-      ctr = rej_uniform(a[i].vec[j].coeffs, KYBER_N, buf, buflen);
+    xof_squeezeblocks(buf, GEN_MATRIX_NBLOCKS, &state);
+    buflen = GEN_MATRIX_NBLOCKS*XOF_BLOCKBYTES;
+    ctr = rej_uniform(row->vec[j].coeffs, KYBER_N, buf, buflen);
 
-      while(ctr < KYBER_N) {
-        xof_squeezeblocks(buf, 1, &state);
-        buflen = XOF_BLOCKBYTES;
-        ctr += rej_uniform(a[i].vec[j].coeffs + ctr, KYBER_N - ctr, buf, buflen);
-      }
+    while(ctr < KYBER_N) {
+      xof_squeezeblocks(buf, 1, &state);
+      buflen = XOF_BLOCKBYTES;
+      ctr += rej_uniform(row->vec[j].coeffs + ctr, KYBER_N - ctr, buf, buflen);
     }
   }
 }
@@ -211,13 +226,11 @@ void indcpa_keypair_derand(uint8_t pk[KYBER_INDCPA_PUBLICKEYBYTES],
   const uint8_t *publicseed = buf;
   const uint8_t *noiseseed = buf+KYBER_SYMBYTES;
   uint8_t nonce = 0;
-  polyvec a[KYBER_K], e, pkpv, skpv;
+  polyvec arow, e, pkpv, skpv;
 
   memcpy(buf, coins, KYBER_SYMBYTES);
   buf[KYBER_SYMBYTES] = KYBER_K;
   hash_g(buf, buf, KYBER_SYMBYTES+1);
-
-  gen_a(a, publicseed);
 
   for(i=0;i<KYBER_K;i++)
     poly_getnoise_eta1(&skpv.vec[i], noiseseed, nonce++);
@@ -229,7 +242,8 @@ void indcpa_keypair_derand(uint8_t pk[KYBER_INDCPA_PUBLICKEYBYTES],
 
   // matrix-vector multiplication
   for(i=0;i<KYBER_K;i++) {
-    polyvec_basemul_acc_montgomery(&pkpv.vec[i], &a[i], &skpv);
+    gen_matrix_row(&arow, publicseed, i, 0);
+    polyvec_basemul_acc_montgomery(&pkpv.vec[i], &arow, &skpv);
     poly_tomont(&pkpv.vec[i]);
   }
 
@@ -265,13 +279,11 @@ void indcpa_enc(uint8_t c[KYBER_INDCPA_BYTES],
   unsigned int i;
   uint8_t seed[KYBER_SYMBYTES];
   uint8_t nonce = 0;
-  polyvec sp, pkpv, ep, at[KYBER_K], b;
+  polyvec sp, pkpv, ep, atrow, b;
   poly v, k, epp;
 
   unpack_pk(&pkpv, seed, pk);
   poly_frommsg(&k, m);
-  gen_at(at, seed);
-
   for(i=0;i<KYBER_K;i++)
     poly_getnoise_eta1(sp.vec+i, coins, nonce++);
   for(i=0;i<KYBER_K;i++)
@@ -281,8 +293,10 @@ void indcpa_enc(uint8_t c[KYBER_INDCPA_BYTES],
   polyvec_ntt(&sp);
 
   // matrix-vector multiplication
-  for(i=0;i<KYBER_K;i++)
-    polyvec_basemul_acc_montgomery(&b.vec[i], &at[i], &sp);
+  for(i=0;i<KYBER_K;i++) {
+    gen_matrix_row(&atrow, seed, i, 1);
+    polyvec_basemul_acc_montgomery(&b.vec[i], &atrow, &sp);
+  }
 
   polyvec_basemul_acc_montgomery(&v, &pkpv, &sp);
 

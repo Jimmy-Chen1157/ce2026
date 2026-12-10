@@ -20,13 +20,16 @@
 * Returns the loaded 64-bit unsigned integer
 **************************************************/
 static uint64_t load64(const uint8_t x[8]) {
-  unsigned int i;
-  uint64_t r = 0;
+  uint32_t lo = (uint32_t)x[0]
+              | ((uint32_t)x[1] << 8)
+              | ((uint32_t)x[2] << 16)
+              | ((uint32_t)x[3] << 24);
+  uint32_t hi = (uint32_t)x[4]
+              | ((uint32_t)x[5] << 8)
+              | ((uint32_t)x[6] << 16)
+              | ((uint32_t)x[7] << 24);
 
-  for(i=0;i<8;i++)
-    r |= (uint64_t)x[i] << 8*i;
-
-  return r;
+  return (uint64_t)lo | ((uint64_t)hi << 32);
 }
 
 /*************************************************
@@ -38,10 +41,17 @@ static uint64_t load64(const uint8_t x[8]) {
 *              - uint64_t u: input 64-bit unsigned integer
 **************************************************/
 static void store64(uint8_t x[8], uint64_t u) {
-  unsigned int i;
+  uint32_t lo = (uint32_t)u;
+  uint32_t hi = (uint32_t)(u >> 32);
 
-  for(i=0;i<8;i++)
-    x[i] = u >> 8*i;
+  x[0] = (uint8_t)(lo >> 0);
+  x[1] = (uint8_t)(lo >> 8);
+  x[2] = (uint8_t)(lo >> 16);
+  x[3] = (uint8_t)(lo >> 24);
+  x[4] = (uint8_t)(hi >> 0);
+  x[5] = (uint8_t)(hi >> 8);
+  x[6] = (uint8_t)(hi >> 16);
+  x[7] = (uint8_t)(hi >> 24);
 }
 
 /* Keccak round constants */
