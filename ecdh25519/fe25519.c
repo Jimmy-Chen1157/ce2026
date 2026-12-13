@@ -131,10 +131,6 @@ void fe25519_setzero(fe25519 *r)
   *r = fe25519_zero;
 }
 
-void fe25519_double(fe25519 *r, const fe25519 *x)
-{
-  fe25519_add(r, x, x);
-}
 
 void fe25519_triple(fe25519 *r, const fe25519 *x)
 {
@@ -156,217 +152,55 @@ void fe25519_neg(fe25519 *r, const fe25519 *x)
   fe25519_sub(r, &fe25519_zero, x);
 }
 
-/* Ordered 32x32 -> 64-bit accumulation maps to UMLAL on Cortex-M4.
- * Pairing independent accumulators lets operand loads overlap an earlier
- * multiply, reducing Cortex-M4 load-use and accumulator dependency stalls.
- * The largest scaled chunk is 38 * (2^26 - 1), which fits in uint32_t.
+/* Convert radix-2^51 limbs to little-endian radix-2^32 words.
+ * The assembly cores reduce modulo 2^256-38 = 2p and return eight words.
  */
-#if defined(__ARM_ARCH_7EM__)
-#define FE_MULADD(acc, a, b) do { \
-  uint32_t fe_ma_a = (uint32_t)(a); \
-  uint32_t fe_ma_b = (uint32_t)(b); \
-  __asm__("umlal %Q0, %R0, %1, %2" \
-          : "+r"(acc) : "r"(fe_ma_a), "r"(fe_ma_b)); \
-} while (0)
-#define FE_MULADD2(acc0, a0, b0, acc1, a1, b1) do { \
-  uint32_t fe_ma_a0 = (uint32_t)(a0); \
-  uint32_t fe_ma_b0 = (uint32_t)(b0); \
-  uint32_t fe_ma_a1 = (uint32_t)(a1); \
-  uint32_t fe_ma_b1 = (uint32_t)(b1); \
-  __asm__("umlal %Q0, %R0, %2, %3\n\t" \
-          "umlal %Q1, %R1, %4, %5" \
-          : "+&r"(acc0), "+&r"(acc1) \
-          : "r"(fe_ma_a0), "r"(fe_ma_b0), \
-            "r"(fe_ma_a1), "r"(fe_ma_b1)); \
-} while (0)
-#else
-#define FE_MULADD(acc, a, b) \
-  ((acc) += (uint64_t)(uint32_t)(a) * (uint32_t)(b))
-#define FE_MULADD2(acc0, a0, b0, acc1, a1, b1) do { \
-  FE_MULADD(acc0, a0, b0); \
-  FE_MULADD(acc1, a1, b1); \
-} while (0)
-#endif
+extern void fe25519_mul32_words(uint32_t out[8], const uint32_t a[8],
+                                const uint32_t b[8]);
+extern void fe25519_square32_words(uint32_t out[8], const uint32_t a[8]);
+
+static void fe25519_to_words(uint32_t a[8], const fe25519 *x)
+{
+  fe25519 t = *x;
+  fe25519_carry(&t);
+  a[0] = (uint32_t)t.v[0];
+  a[1] = (uint32_t)((t.v[0] >> 32) | (t.v[1] << 19));
+  a[2] = (uint32_t)(t.v[1] >> 13);
+  a[3] = (uint32_t)((t.v[1] >> 45) | (t.v[2] << 6));
+  a[4] = (uint32_t)((t.v[2] >> 26) | (t.v[3] << 25));
+  a[5] = (uint32_t)(t.v[3] >> 7);
+  a[6] = (uint32_t)((t.v[3] >> 39) | (t.v[4] << 12));
+  a[7] = (uint32_t)(t.v[4] >> 20);
+}
+
+static void fe25519_from_words(fe25519 *r, const uint32_t a[8])
+{
+  r->v[0] = (uint64_t)a[0] | ((uint64_t)(a[1] & UINT32_C(0x7ffff)) << 32);
+  r->v[1] = (a[1] >> 19) | ((uint64_t)a[2] << 13) |
+            ((uint64_t)(a[3] & UINT32_C(0x3f)) << 45);
+  r->v[2] = (a[3] >> 6) |
+            ((uint64_t)(a[4] & UINT32_C(0x1ffffff)) << 26);
+  r->v[3] = (a[4] >> 25) | ((uint64_t)a[5] << 7) |
+            ((uint64_t)(a[6] & UINT32_C(0xfff)) << 39);
+  r->v[4] = (a[6] >> 12) | ((uint64_t)a[7] << 20);
+  /* Keep the possible bit 255 in v[4]. Consumers normalize when needed. */
+}
 
 void fe25519_mul(fe25519 *r, const fe25519 *x, const fe25519 *y)
 {
-  /*
-   * Cortex-M4 compilers do not provide a native 128-bit integer type. Split
-   * the radix-2^51 limbs into alternating 26- and 25-bit limbs so every
-   * product and convolution sum fits in uint64_t.
-   */
-  uint32_t a[10], b[10];
-  uint64_t h[10];
-  unsigned i;
-  for (i = 0; i < 5; ++i) {
-    a[2 * i] = x->v[i] & ((UINT64_C(1) << 26) - 1);
-    a[2 * i + 1] = x->v[i] >> 26;
-    b[2 * i] = y->v[i] & ((UINT64_C(1) << 26) - 1);
-    b[2 * i + 1] = y->v[i] >> 26;
-  }
-  /*
-   * Fixed convolution in alternating 26/25-bit radix. Odd/odd pairs need
-   * an extra factor of two; terms beyond bit 254 fold by 2^255 == 19 mod p.
-   */
-  uint64_t h0 = 0, h1 = 0;
-  FE_MULADD2(h0, a[0], b[0], h1, a[0], b[1]);
-  FE_MULADD2(h0, a[1] * 38U, b[9], h1, a[1], b[0]);
-  FE_MULADD2(h0, a[2] * 19U, b[8], h1, a[2] * 19U, b[9]);
-  FE_MULADD2(h0, a[3] * 38U, b[7], h1, a[3] * 19U, b[8]);
-  FE_MULADD2(h0, a[4] * 19U, b[6], h1, a[4] * 19U, b[7]);
-  FE_MULADD2(h0, a[5] * 38U, b[5], h1, a[5] * 19U, b[6]);
-  FE_MULADD2(h0, a[6] * 19U, b[4], h1, a[6] * 19U, b[5]);
-  FE_MULADD2(h0, a[7] * 38U, b[3], h1, a[7] * 19U, b[4]);
-  FE_MULADD2(h0, a[8] * 19U, b[2], h1, a[8] * 19U, b[3]);
-  FE_MULADD2(h0, a[9] * 38U, b[1], h1, a[9] * 19U, b[2]);
-  h[0] = h0;
-  h[1] = h1;
-  uint64_t h2 = 0, h3 = 0;
-  FE_MULADD2(h2, a[0], b[2], h3, a[0], b[3]);
-  FE_MULADD2(h2, a[1] * 2U, b[1], h3, a[1], b[2]);
-  FE_MULADD2(h2, a[2], b[0], h3, a[2], b[1]);
-  FE_MULADD2(h2, a[3] * 38U, b[9], h3, a[3], b[0]);
-  FE_MULADD2(h2, a[4] * 19U, b[8], h3, a[4] * 19U, b[9]);
-  FE_MULADD2(h2, a[5] * 38U, b[7], h3, a[5] * 19U, b[8]);
-  FE_MULADD2(h2, a[6] * 19U, b[6], h3, a[6] * 19U, b[7]);
-  FE_MULADD2(h2, a[7] * 38U, b[5], h3, a[7] * 19U, b[6]);
-  FE_MULADD2(h2, a[8] * 19U, b[4], h3, a[8] * 19U, b[5]);
-  FE_MULADD2(h2, a[9] * 38U, b[3], h3, a[9] * 19U, b[4]);
-  h[2] = h2;
-  h[3] = h3;
-  uint64_t h4 = 0, h5 = 0;
-  FE_MULADD2(h4, a[0], b[4], h5, a[0], b[5]);
-  FE_MULADD2(h4, a[1] * 2U, b[3], h5, a[1], b[4]);
-  FE_MULADD2(h4, a[2], b[2], h5, a[2], b[3]);
-  FE_MULADD2(h4, a[3] * 2U, b[1], h5, a[3], b[2]);
-  FE_MULADD2(h4, a[4], b[0], h5, a[4], b[1]);
-  FE_MULADD2(h4, a[5] * 38U, b[9], h5, a[5], b[0]);
-  FE_MULADD2(h4, a[6] * 19U, b[8], h5, a[6] * 19U, b[9]);
-  FE_MULADD2(h4, a[7] * 38U, b[7], h5, a[7] * 19U, b[8]);
-  FE_MULADD2(h4, a[8] * 19U, b[6], h5, a[8] * 19U, b[7]);
-  FE_MULADD2(h4, a[9] * 38U, b[5], h5, a[9] * 19U, b[6]);
-  h[4] = h4;
-  h[5] = h5;
-  uint64_t h6 = 0, h7 = 0;
-  FE_MULADD2(h6, a[0], b[6], h7, a[0], b[7]);
-  FE_MULADD2(h6, a[1] * 2U, b[5], h7, a[1], b[6]);
-  FE_MULADD2(h6, a[2], b[4], h7, a[2], b[5]);
-  FE_MULADD2(h6, a[3] * 2U, b[3], h7, a[3], b[4]);
-  FE_MULADD2(h6, a[4], b[2], h7, a[4], b[3]);
-  FE_MULADD2(h6, a[5] * 2U, b[1], h7, a[5], b[2]);
-  FE_MULADD2(h6, a[6], b[0], h7, a[6], b[1]);
-  FE_MULADD2(h6, a[7] * 38U, b[9], h7, a[7], b[0]);
-  FE_MULADD2(h6, a[8] * 19U, b[8], h7, a[8] * 19U, b[9]);
-  FE_MULADD2(h6, a[9] * 38U, b[7], h7, a[9] * 19U, b[8]);
-  h[6] = h6;
-  h[7] = h7;
-  uint64_t h8 = 0, h9 = 0;
-  FE_MULADD2(h8, a[0], b[8], h9, a[0], b[9]);
-  FE_MULADD2(h8, a[1] * 2U, b[7], h9, a[1], b[8]);
-  FE_MULADD2(h8, a[2], b[6], h9, a[2], b[7]);
-  FE_MULADD2(h8, a[3] * 2U, b[5], h9, a[3], b[6]);
-  FE_MULADD2(h8, a[4], b[4], h9, a[4], b[5]);
-  FE_MULADD2(h8, a[5] * 2U, b[3], h9, a[5], b[4]);
-  FE_MULADD2(h8, a[6], b[2], h9, a[6], b[3]);
-  FE_MULADD2(h8, a[7] * 2U, b[1], h9, a[7], b[2]);
-  FE_MULADD2(h8, a[8], b[0], h9, a[8], b[1]);
-  FE_MULADD2(h8, a[9] * 38U, b[9], h9, a[9], b[0]);
-  h[8] = h8;
-  h[9] = h9;
-
-  /* Carry in radix 2^26, 2^25, ...; 2^255 folds back as 19. */
-  for (unsigned round = 0; round < 3; ++round) {
-    for (i = 0; i < 9; ++i) {
-      unsigned bits = (i & 1) ? UINT32_C(25) : UINT64_C(26);
-      uint64_t c = h[i] >> bits;
-    h[i] &= (UINT64_C(1) << bits) - 1;
-    h[i + 1] += c;
-    }
-  h[0] += (h[9] >> 25) * 19;
-  h[9] &= (UINT64_C(1) << 25) - 1;
-  }
-  r->v[0] = h[0] | (h[1] << 26);
-  r->v[1] = h[2] | (h[3] << 26);
-  r->v[2] = h[4] | (h[5] << 26);
-  r->v[3] = h[6] | (h[7] << 26);
-  r->v[4] = h[8] | (h[9] << 26);
+  uint32_t a[8], b[8], product[8];
+  fe25519_to_words(a, x);
+  fe25519_to_words(b, y);
+  fe25519_mul32_words(product, a, b);
+  fe25519_from_words(r, product);
 }
+
 void fe25519_square(fe25519 *r, const fe25519 *x)
 {
-  uint32_t a[10];
-  uint64_t h[10];
-  unsigned i;
-  for (i = 0; i < 5; ++i) {
-    a[2 * i] = x->v[i] & ((UINT64_C(1) << 26) - 1);
-    a[2 * i + 1] = x->v[i] >> 26;
-  }
-  /* Symmetric fixed convolution: each off-diagonal product is doubled. */
-  uint64_t h0 = 0, h1 = 0;
-  FE_MULADD2(h0, a[0], a[0], h1, a[0] * 2U, a[1]);
-  FE_MULADD2(h0, a[1] * 38U, a[9], h1, a[2] * 38U, a[9]);
-  FE_MULADD2(h0, a[1] * 38U, a[9], h1, a[3] * 38U, a[8]);
-  FE_MULADD2(h0, a[2] * 38U, a[8], h1, a[4] * 38U, a[7]);
-  FE_MULADD2(h0, a[3] * 38U, a[7], h1, a[5] * 38U, a[6]);
-  FE_MULADD(h0, a[3] * 38U, a[7]);
-  FE_MULADD(h0, a[4] * 38U, a[6]);
-  FE_MULADD(h0, a[5] * 38U, a[5]);
-  h[0] = h0;
-  h[1] = h1;
-  uint64_t h2 = 0, h3 = 0;
-  FE_MULADD2(h2, a[0] * 2U, a[2], h3, a[0] * 2U, a[3]);
-  FE_MULADD2(h2, a[1] * 2U, a[1], h3, a[1] * 2U, a[2]);
-  FE_MULADD2(h2, a[3] * 38U, a[9], h3, a[4] * 38U, a[9]);
-  FE_MULADD2(h2, a[3] * 38U, a[9], h3, a[5] * 38U, a[8]);
-  FE_MULADD2(h2, a[4] * 38U, a[8], h3, a[6] * 38U, a[7]);
-  FE_MULADD(h2, a[5] * 38U, a[7]);
-  FE_MULADD(h2, a[5] * 38U, a[7]);
-  FE_MULADD(h2, a[6] * 19U, a[6]);
-  h[2] = h2;
-  h[3] = h3;
-  uint64_t h4 = 0, h5 = 0;
-  FE_MULADD2(h4, a[0] * 2U, a[4], h5, a[0] * 2U, a[5]);
-  FE_MULADD2(h4, a[1] * 4U, a[3], h5, a[1] * 2U, a[4]);
-  FE_MULADD2(h4, a[2], a[2], h5, a[2] * 2U, a[3]);
-  FE_MULADD2(h4, a[5] * 38U, a[9], h5, a[6] * 38U, a[9]);
-  FE_MULADD2(h4, a[5] * 38U, a[9], h5, a[7] * 38U, a[8]);
-  FE_MULADD(h4, a[6] * 38U, a[8]);
-  FE_MULADD(h4, a[7] * 38U, a[7]);
-  h[4] = h4;
-  h[5] = h5;
-  uint64_t h6 = 0, h7 = 0;
-  FE_MULADD2(h6, a[0] * 2U, a[6], h7, a[0] * 2U, a[7]);
-  FE_MULADD2(h6, a[1] * 4U, a[5], h7, a[1] * 2U, a[6]);
-  FE_MULADD2(h6, a[2] * 2U, a[4], h7, a[2] * 2U, a[5]);
-  FE_MULADD2(h6, a[3] * 2U, a[3], h7, a[3] * 2U, a[4]);
-  FE_MULADD2(h6, a[7] * 38U, a[9], h7, a[8] * 38U, a[9]);
-  FE_MULADD(h6, a[7] * 38U, a[9]);
-  FE_MULADD(h6, a[8] * 19U, a[8]);
-  h[6] = h6;
-  h[7] = h7;
-  uint64_t h8 = 0, h9 = 0;
-  FE_MULADD2(h8, a[0] * 2U, a[8], h9, a[0] * 2U, a[9]);
-  FE_MULADD2(h8, a[1] * 4U, a[7], h9, a[1] * 2U, a[8]);
-  FE_MULADD2(h8, a[2] * 2U, a[6], h9, a[2] * 2U, a[7]);
-  FE_MULADD2(h8, a[3] * 4U, a[5], h9, a[3] * 2U, a[6]);
-  FE_MULADD2(h8, a[4], a[4], h9, a[4] * 2U, a[5]);
-  FE_MULADD(h8, a[9] * 38U, a[9]);
-  h[8] = h8;
-  h[9] = h9;
-  for (unsigned round = 0; round < 3; ++round) {
-    for (i = 0; i < 9; ++i) {
-      unsigned bits = (i & 1) ? 25 : 26;
-      uint64_t c = h[i] >> bits;
-    h[i] &= (UINT64_C(1) << bits) - 1;
-    h[i + 1] += c;
-    }
-  h[0] += (h[9] >> 25) * 19;
-  h[9] &= (UINT64_C(1) << 25) - 1;
-  }
-  r->v[0] = h[0] | (h[1] << 26);
-  r->v[1] = h[2] | (h[3] << 26);
-  r->v[2] = h[4] | (h[5] << 26);
-  r->v[3] = h[6] | (h[7] << 26);
-  r->v[4] = h[8] | (h[9] << 26);
+  uint32_t a[8], square[8];
+  fe25519_to_words(a, x);
+  fe25519_square32_words(square, a);
+  fe25519_from_words(r, square);
 }
 
 void fe25519_pow2523(fe25519 *r, const fe25519 *x)

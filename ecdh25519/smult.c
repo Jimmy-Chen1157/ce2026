@@ -32,39 +32,54 @@ static const group_ge_cached base_table[16] = {
 
 int crypto_scalarmult(unsigned char *ss, const unsigned char *sk, const unsigned char *pk)
 {
-  group_ge p, r0, r1, sum, doubled;
+  group_ge table[16];
+  group_ge acc, selected;
   unsigned char t[32];
-  unsigned char swap = 0;
-  int i;
+  int i, j;
 
-  for(i=0;i<32;i++) {
+  for(i=0;i<32;i+=4) {
     t[i] = sk[i];
+    t[i+1] = sk[i+1];
+    t[i+2] = sk[i+2];
+    t[i+3] = sk[i+3]; 
   }
 
   t[0] &= 248;
   t[31] &= 127;
   t[31] |= 64;
 
-  if(group_ge_unpack(&p, pk)) return -1;
+  if (group_ge_unpack(&table[1], pk)) return -1;
 
-  /* Edwards-coordinate ladder: fixed work and no scalar-dependent branch.
-   * Carry the previous bit so each round needs one swap, not two. */
-  r0 = group_ge_neutral;
-  r1 = p;
-  for(i=255;i>=0;i--)
-  {
-    unsigned char bit = (unsigned char)((t[i >> 3] >> (i & 7)) & 1);
-    swap ^= bit;
-    group_ge_cswap(&r0, &r1, swap);
-    swap = bit;
-    group_ge_add(&sum, &r0, &r1);
-    group_ge_double(&doubled, &r0);
-    r1 = sum;
-    r0 = doubled;
+  /* Precompute 0P through 15P. The table is local so calls remain reentrant. */
+  table[0] = group_ge_neutral;
+  for (i = 2; i < 16; ++i)
+    group_ge_add(&table[i], &table[i - 1], &table[1]);
+
+  /* Process 64 four-bit windows, scanning the full table for every digit. */
+  acc = group_ge_neutral;
+  for (i = 63; i >= 0; --i) {
+    unsigned char digit = (unsigned char) ((t[(i * 4) >> 3] >> ((i * 4) & 7)) & 15);
+
+    selected = table[0];
+    for (j = 1; j < 16; ++j) {
+      unsigned char match = ct_equal_u8(digit, (unsigned char)j);
+      fe25519_cmov(&selected.x, &table[j].x, match);
+      fe25519_cmov(&selected.y, &table[j].y, match);
+      fe25519_cmov(&selected.z, &table[j].z, match);
+      fe25519_cmov(&selected.t, &table[j].t, match);
+    }
+    if (i != 63) {
+      group_ge_double(&acc, &acc);
+      group_ge_double(&acc, &acc);
+      group_ge_double(&acc, &acc);
+      group_ge_double(&acc, &acc);
+    }
+
+
+    group_ge_add(&acc, &acc, &selected);
   }
-  group_ge_cswap(&r0, &r1, swap);
 
-  group_ge_pack(ss, &r0);
+  group_ge_pack(ss, &acc);
   return 0;
 }
 
@@ -75,7 +90,13 @@ int crypto_scalarmult_base(unsigned char *pk, const unsigned char *sk)
   unsigned char t[32];
   int i, j;
 
-  for(i = 0; i < 32; i++) t[i] = sk[i];
+  for(i=0;i<32;i+=4) {
+    t[i] = sk[i];
+    t[i+1] = sk[i+1];
+    t[i+2] = sk[i+2];
+    t[i+3] = sk[i+3]; 
+  }
+
   t[0] &= 248;
   t[31] &= 127;
   t[31] |= 64;
