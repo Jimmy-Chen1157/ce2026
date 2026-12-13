@@ -7,6 +7,17 @@
 #include "symmetric.h"
 #include "verify.h"
 
+extern void KYBER_NAMESPACE(poly_basemul_asm)(int16_t *r,
+                                              const int16_t *a,
+                                              const int16_t *b,
+                                              const int16_t *zetas);
+extern void KYBER_NAMESPACE(poly_add_asm)(int16_t *r,
+                                           const int16_t *a,
+                                           const int16_t *b);
+extern void KYBER_NAMESPACE(poly_sub_asm)(int16_t *r,
+                                           const int16_t *a,
+                                           const int16_t *b);
+
 /*************************************************
 * Name:        poly_compress
 *
@@ -289,11 +300,8 @@ void poly_invntt_tomont(poly *r)
 **************************************************/
 void poly_basemul_montgomery(poly *r, const poly *a, const poly *b)
 {
-  unsigned int i;
-  for(i=0;i<KYBER_N/4;i++) {
-    basemul_inline(&r->coeffs[4*i], &a->coeffs[4*i], &b->coeffs[4*i], zetas[64+i]);
-    basemul_inline(&r->coeffs[4*i+2], &a->coeffs[4*i+2], &b->coeffs[4*i+2], -zetas[64+i]);
-  }
+  KYBER_NAMESPACE(poly_basemul_asm)(r->coeffs, a->coeffs, b->coeffs,
+                                    zetas + 64);
 }
 
 /*************************************************
@@ -338,9 +346,7 @@ void poly_reduce(poly *r)
 **************************************************/
 void poly_add(poly *r, const poly *a, const poly *b)
 {
-  unsigned int i;
-  for(i=0;i<KYBER_N;i++)
-    r->coeffs[i] = a->coeffs[i] + b->coeffs[i];
+  KYBER_NAMESPACE(poly_add_asm)(r->coeffs, a->coeffs, b->coeffs);
 }
 
 /*************************************************
@@ -354,7 +360,5 @@ void poly_add(poly *r, const poly *a, const poly *b)
 **************************************************/
 void poly_sub(poly *r, const poly *a, const poly *b)
 {
-  unsigned int i;
-  for(i=0;i<KYBER_N;i++)
-    r->coeffs[i] = a->coeffs[i] - b->coeffs[i];
+  KYBER_NAMESPACE(poly_sub_asm)(r->coeffs, a->coeffs, b->coeffs);
 }
